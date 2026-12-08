@@ -1,0 +1,2282 @@
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import {
+  Trophy, Target, Star, Beer, Shield, Users, Calendar, Search,
+  CheckCircle2, Lock, Unlock, Award, Flame, ChevronRight, ChevronDown,
+  Edit3, Save, Sparkles, Filter, Eye, AlertCircle, RefreshCw, Info,
+  Crown, Zap, UserCheck, BarChart3, X, KeyRound, LogOut, Cloud,
+  Database, Copy, Check, Wifi, WifiOff
+} from 'lucide-react';
+
+// ============================================================================
+// 1. SUPABASE CLOUD SYNC CONFIGURATIE (ZERO-DEPENDENCY REST API + FALLBACK)
+// ============================================================================
+const STORAGE_KEY_STATE = 'allypally2027_poule_state_v2';
+const STORAGE_KEY_SUPABASE = 'allypally2027_supabase_cfg_v1';
+const STORAGE_KEY_SESSION = 'allypally2027_logged_in_user_v1';
+
+const getEnvVar = (viteKey, reactKey) => {
+  try {
+    if (typeof window !== 'undefined') {
+      if (window.__ENV__ && window.__ENV__[viteKey]) return window.__ENV__[viteKey];
+      if (window[viteKey]) return window[viteKey];
+    }
+    if (typeof process !== 'undefined' && process.env) {
+      return process.env[viteKey] || process.env[reactKey] || '';
+    }
+  } catch {
+    return '';
+  }
+  return '';
+};
+
+const ENV_SUPABASE_URL = getEnvVar('VITE_SUPABASE_URL', 'REACT_APP_SUPABASE_URL');
+const ENV_SUPABASE_ANON_KEY = getEnvVar('VITE_SUPABASE_ANON_KEY', 'REACT_APP_SUPABASE_ANON_KEY');
+
+const SUPABASE_SETUP_SQL = `-- Voer dit eenmalig uit in Supabase -> SQL Editor -> New Query:
+create table if not exists public.poule_state (
+  id text primary key,
+  data jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.poule_state enable row level security;
+
+drop policy if exists "Iedereen mag poule lezen en bijwerken" on public.poule_state;
+create policy "Iedereen mag poule lezen en bijwerken"
+  on public.poule_state
+  for all
+  to anon, authenticated
+  using (true)
+  with check (true);
+
+insert into public.poule_state (id, data)
+values ('allypally2027', '{}'::jsonb)
+on conflict (id) do nothing;`;
+
+// ============================================================================
+// 2. TOERNOOI DATA & WEDSTRIJDSCHEMA (ALLE 127 WEDSTRIJDEN)
+// ============================================================================
+const ROUND_CONFIG = [
+  { id: 1, name: 'Ronde 1', short: 'R1', bestOf: 5, firstTo: 3, count: 64, offset: 0, desc: 'Best of 5 sets (eerste naar 3)' },
+  { id: 2, name: 'Ronde 2', short: 'R2', bestOf: 5, firstTo: 3, count: 32, offset: 64, desc: 'Best of 5 sets (eerste naar 3)' },
+  { id: 3, name: 'Ronde 3', short: 'R3', bestOf: 7, firstTo: 4, count: 16, offset: 96, desc: 'Best of 7 sets (eerste naar 4)' },
+  { id: 4, name: 'Ronde 4', short: 'R4', bestOf: 7, firstTo: 4, count: 8, offset: 112, desc: 'Best of 7 sets (eerste naar 4)' },
+  { id: 5, name: 'Kwartfinales', short: 'KF', bestOf: 9, firstTo: 5, count: 4, offset: 120, desc: 'Best of 9 sets (eerste naar 5)' },
+  { id: 6, name: 'Halve Finales', short: 'HF', bestOf: 11, firstTo: 6, count: 2, offset: 124, desc: 'Best of 11 sets (eerste naar 6)' },
+  { id: 7, name: 'Finale', short: 'FIN', bestOf: 13, firstTo: 7, count: 1, offset: 126, desc: 'Best of 13 sets (eerste naar 7) - Zo 3 jan 2027' },
+];
+
+const DUTCH_BELGIAN_KEYWORDS = [
+  'van Gerwen', 'Noppert', 'van Veen', 'van Duijvenbode', 'van Barneveld',
+  'Nijman', 'Doets', 'Wattimena', 'Zonneveld', 'Kuivenhoven', 'de Zwaan',
+  'Dekker', 'de Graaf', 'van Schie', 'van der Velde', 'Merkx', 'Veenstra',
+  'van den Herik', 'Kosters', 'Huybrechts', 'Vandenbogaerde', 'De Decker'
+];
+
+const ROUND_1_PAIRS = [
+  ["(1) Luke Littler", "Christian Kist"],
+  ["Maik Kuivenhoven", "Adam Sevada"],
+  ["(32) Joe Cullen", "Tommy Morris"],
+  ["Scott Williams", "Jeffrey de Zwaan"],
+  ["(16) Chris Dobey", "Cor Dekker"],
+  ["Ian White", "Kam Weng Cheng"],
+  ["(17) Kevin Doets", "Dawid Herberg"],
+  ["Connor Scutt", "Carl Wilson"],
+  ["(8) James Wade", "Beau Greaves"],
+  ["Gabriel Clemens", "Mal Cuming"],
+  ["(25) Cameron Menzies", "Jack Drayton"],
+  ["Jeffrey de Graaf", "David Fidler"],
+  ["(9) Nathan Aspinall", "Jimmy van Schie"],
+  ["Callan Rydz", "Kaya Baysal"],
+  ["(24) Rob Cross", "Derek Coulson"],
+  ["Ricardo Pietreczko", "Daniel Klose"],
+  ["(4) Luke Humphries", "Owen Bates"],
+  ["Bradley Brooks", "Paul Krohne"],
+  ["(29) William O'Connor", "Lihao Wen"],
+  ["Ritchie Edhouse", "Darius Labanauskas"],
+  ["(13) Josh Rock", "Adam Gawlas"],
+  ["James Hurrell", "Charlie Manby"],
+  ["(20) Jermaine Wattimena", "Jesus Salate"],
+  ["Ricky Evans", "Darryl Pilgrim"],
+  ["(5) Jonny Clayton", "Joe Hunt"],
+  ["Cristo Reyes", "Archie Self"],
+  ["(28) Andrew Gilding", "Lok Yin Lee"],
+  ["Kim Huybrechts", "Haruki Muramatsu"],
+  ["(12) Martin Schindler", "Mario Vandenbogaerde"],
+  ["Karel Sedlacek", "David Munyua"],
+  ["(21) Krzysztof Ratajski", "Jim Long"],
+  ["Sebastian Bialecki", "Christian Perez"],
+  ["(2) Gian van Veen", "Fred Krueger"],
+  ["Peter Wright", "Henry Coates"],
+  ["(31) Daryl Gurney", "Andras Borbely"],
+  ["Mensur Suljovic", "Stef Kosters"],
+  ["(15) Danny Noppert", "Brayden Hall"],
+  ["Justin Hood", "Daniel Larsson"],
+  ["(18) Gary Anderson", "Jurjen van der Velde"],
+  ["Michael Smith", "Brody Klinge"],
+  ["(7) Ross Smith", "Rusty-Jake Rodriguez"],
+  ["Rob Owen", "David Cameron"],
+  ["(26) Niels Zonneveld", "Gary Mawson"],
+  ["Madars Razma", "Paolo Nebrida"],
+  ["(10) Stephen Bunting", "Motomu Sakai"],
+  ["Lukas Wenig", "Vicky Pruim"],
+  ["(23) Dirk van Duijvenbode", "Rudie van Staden"],
+  ["Raymond van Barneveld", "Gemma Hayter"],
+  ["(3) Gerwyn Price", "Raymond Smith"],
+  ["Alan Soutar", "Alexander Merkx"],
+  ["(30) Niko Springer", "Tom Bissell"],
+  ["Brendan Dolan", "Ryuta Arihara"],
+  ["(14) Ryan Searle", "Tom Sykes"],
+  ["Mickey Mansell", "Cam Crabtree"],
+  ["(19) Luke Woodhouse", "Ben Robb"],
+  ["Richard Veenstra", "Man Lok Leung"],
+  ["(6) Michael van Gerwen", "Jose Marques"],
+  ["Keane Barry", "Fallon Sherrock"],
+  ["(27) Ryan Joyce", "Leon Weber"],
+  ["Mike De Decker", "Nitin Kumar"],
+  ["(11) Wessel Nijman", "Jamai van den Herik"],
+  ["Max Hopp", "Greg Ritchie"],
+  ["(22) Damon Heta", "Anton Ostlund"],
+  ["Dave Chisnall", "Lisa Ashton"]
+];
+
+const DEFAULT_PARTICIPANTS = Array.from({ length: 12 }, (_, idx) => ({
+  id: `p${idx + 1}`,
+  name: `Deelnemer ${idx + 1}`,
+  pin: null, // Wordt bij eerste keer inloggen gekozen door de deelnemer (of ingesteld door beheerder)
+  avatarColor: [
+    'bg-emerald-500', 'bg-amber-500', 'bg-rose-500', 'bg-sky-500',
+    'bg-purple-500', 'bg-teal-500', 'bg-orange-500', 'bg-indigo-500',
+    'bg-lime-500', 'bg-pink-500', 'bg-cyan-500', 'bg-fuchsia-500'
+  ][idx]
+}));
+
+// Genereert het volledige schema van 127 wedstrijden op basis van ingevoerde uitslagen
+function buildBracket(resultsMap) {
+  const matches = [];
+
+  // Ronde 1 (IDs 1..64)
+  for (let i = 0; i < 64; i++) {
+    const id = i + 1;
+    const [p1, p2] = ROUND_1_PAIRS[i];
+    const res = resultsMap[id] || null;
+    matches.push({
+      id,
+      round: 1,
+      matchIndexInRound: i + 1,
+      p1,
+      p2,
+      s1: res?.s1 ?? null,
+      s2: res?.s2 ?? null,
+      winner: res ? (res.s1 > res.s2 ? p1 : p2) : null
+    });
+  }
+
+  // Rondes 2 t/m 7 (IDs 65..127)
+  let prevRoundStart = 0;
+  let prevRoundCount = 64;
+  let currentId = 65;
+
+  for (let r = 2; r <= 7; r++) {
+    const count = prevRoundCount / 2;
+    for (let i = 0; i < count; i++) {
+      const feeder1 = matches[prevRoundStart + i * 2];
+      const feeder2 = matches[prevRoundStart + i * 2 + 1];
+      const p1 = feeder1.winner || `Winnaar W${feeder1.id}`;
+      const p2 = feeder2.winner || `Winnaar W${feeder2.id}`;
+      const res = resultsMap[currentId] || null;
+      const isValidResult = res && feeder1.winner && feeder2.winner;
+
+      matches.push({
+        id: currentId,
+        round: r,
+        matchIndexInRound: i + 1,
+        p1,
+        p2,
+        p1Ready: Boolean(feeder1.winner),
+        p2Ready: Boolean(feeder2.winner),
+        s1: isValidResult ? res.s1 : null,
+        s2: isValidResult ? res.s2 : null,
+        winner: isValidResult ? (res.s1 > res.s2 ? p1 : p2) : null
+      });
+      currentId++;
+    }
+    prevRoundStart += prevRoundCount;
+    prevRoundCount = count;
+  }
+
+  return matches;
+}
+
+// Genereer mogelijke set-standen voor een ronde (bijv. Best of 5 -> [[3,0],[3,1],[3,2],[2,3],[1,3],[0,3]])
+function getValidScoresForRound(roundNum) {
+  const cfg = ROUND_CONFIG.find(r => r.id === roundNum) || ROUND_CONFIG[0];
+  const target = cfg.firstTo;
+  const p1Wins = [];
+  const p2Wins = [];
+  for (let lose = 0; lose < target; lose++) {
+    p1Wins.push([target, lose]);
+    p2Wins.unshift([lose, target]);
+  }
+  return [...p1Wins, ...p2Wins];
+}
+
+// Puntentelling per wedstrijd
+function calculateMatchPoints(match, prediction, hasJoker) {
+  if (!match || match.s1 === null || match.s2 === null || !prediction) {
+    return { points: 0, basePoints: 0, correctWinner: false, exactScore: false };
+  }
+  const actualWinner = match.s1 > match.s2 ? 1 : 2;
+  const predWinner = prediction.s1 > prediction.s2 ? 1 : 2;
+
+  if (actualWinner !== predWinner) {
+    return { points: 0, basePoints: 0, correctWinner: false, exactScore: false };
+  }
+
+  const exactScore = match.s1 === prediction.s1 && match.s2 === prediction.s2;
+  const basePoints = exactScore ? 5 : 3;
+  const points = hasJoker ? basePoints * 2 : basePoints;
+
+  return { points, basePoints, correctWinner: true, exactScore };
+}
+
+function isLowCountriesPlayer(name) {
+  if (!name) return false;
+  return DUTCH_BELGIAN_KEYWORDS.some(kw => name.includes(kw));
+}
+
+// ============================================================================
+// 3. HOOFDCOMPONENT: APP
+// ============================================================================
+export default function App() {
+  // Supabase & Sync State
+  const [supabaseCfg, setSupabaseCfg] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_SUPABASE) || 'null');
+      return {
+        url: saved?.url || ENV_SUPABASE_URL || '',
+        anonKey: saved?.anonKey || ENV_SUPABASE_ANON_KEY || ''
+      };
+    } catch {
+      return { url: ENV_SUPABASE_URL || '', anonKey: ENV_SUPABASE_ANON_KEY || '' };
+    }
+  });
+  const [cloudStatus, setCloudStatus] = useState('local'); // 'connected' | 'syncing' | 'error' | 'local'
+  const [lastSyncTime, setLastSyncTime] = useState(null);
+  const isSavingRef = useRef(false);
+
+  // Gedeelde Poule State (met directe localStorage cache voor offline/snelheid)
+  const [participants, setParticipants] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_STATE) || 'null');
+      return saved?.participants || DEFAULT_PARTICIPANTS;
+    } catch {
+      return DEFAULT_PARTICIPANTS;
+    }
+  });
+  const [results, setResults] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_STATE) || 'null')?.results || {};
+    } catch {
+      return {};
+    }
+  });
+  const [lockedRounds, setLockedRounds] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_STATE) || 'null')?.lockedRounds || {};
+    } catch {
+      return {};
+    }
+  });
+  const [lockedMatches, setLockedMatches] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_STATE) || 'null')?.lockedMatches || {};
+    } catch {
+      return {};
+    }
+  });
+  const [allPredictions, setAllPredictions] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_STATE) || 'null')?.allPredictions || {};
+    } catch {
+      return {};
+    }
+  });
+
+  // Persoonlijke Deelnemers-Inlog State (4-cijferige pincode)
+  const [loggedInParticipantId, setLoggedInParticipantId] = useState(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_SESSION) || null;
+    } catch {
+      return null;
+    }
+  });
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [loginCandidateId, setLoginCandidateId] = useState('p1');
+  const [pinInput, setPinInput] = useState('');
+  const [pinConfirmInput, setPinConfirmInput] = useState('');
+  const [loginError, setLoginError] = useState('');
+
+  // UI & Navigatie State
+  const [activeTab, setActiveTab] = useState('stand'); // 'stand' | 'voorspellen' | 'vergelijken' | 'admin' | 'regels'
+  const [viewingParticipantId, setViewingParticipantId] = useState('p1');
+  const [selectedRound, setSelectedRound] = useState(1);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterMode, setFilterMode] = useState('all'); // 'all' | 'nlbe' | 'todo' | 'done'
+  const [compareMatchId, setCompareMatchId] = useState(1);
+
+  // Admin State
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
+  const [adminPinInput, setAdminPinInput] = useState('');
+  const [adminError, setAdminError] = useState('');
+  const [adminRoundFilter, setAdminRoundFilter] = useState(1);
+  const [editingParticipants, setEditingParticipants] = useState(false);
+  const [draftParticipants, setDraftParticipants] = useState({});
+  const [draftSupaUrl, setDraftSupaUrl] = useState(supabaseCfg.url);
+  const [draftSupaKey, setDraftSupaKey] = useState(supabaseCfg.anonKey);
+  const [sqlCopied, setSqlCopied] = useState(false);
+  const [showSqlBox, setShowSqlBox] = useState(false);
+
+  // Toast melding
+  const [toast, setToast] = useState(null);
+
+  const showToast = useCallback((message, type = 'success') => {
+    setToast({ message, type });
+    setTimeout(() => {
+      setToast(prev => (prev?.message === message ? null : prev));
+    }, 3400);
+  }, []);
+
+  // Houd viewingParticipantId synchroon met ingelogde speler bij inloggen
+  useEffect(() => {
+    if (loggedInParticipantId) {
+      setViewingParticipantId(loggedInParticipantId);
+    }
+  }, [loggedInParticipantId]);
+
+  // Sla lokale kopie op in localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_STATE,
+        JSON.stringify({
+          participants,
+          results,
+          lockedRounds,
+          lockedMatches,
+          allPredictions
+        })
+      );
+    } catch (err) {
+      console.error('LocalStorage opslag fout:', err);
+    }
+  }, [participants, results, lockedRounds, lockedMatches, allPredictions]);
+
+  // --------------------------------------------------------------------------
+  // SUPABASE CLOUD SYNC FUNCTIES (OPHAAAL & OPSLAAN)
+  // --------------------------------------------------------------------------
+  const isSupabaseConfigured = Boolean(supabaseCfg.url?.trim() && supabaseCfg.anonKey?.trim());
+
+  const pullFromSupabase = useCallback(async (silent = false) => {
+    if (!isSupabaseConfigured || isSavingRef.current) {
+      if (!isSupabaseConfigured) setCloudStatus('local');
+      return;
+    }
+
+    const cleanUrl = supabaseCfg.url.trim().replace(/\/$/, '');
+    const cleanKey = supabaseCfg.anonKey.trim();
+
+    if (!silent) setCloudStatus('syncing');
+
+    try {
+      const response = await fetch(
+        `${cleanUrl}/rest/v1/poule_state?id=eq.allypally2027&select=data,updated_at`,
+        {
+          method: 'GET',
+          headers: {
+            apikey: cleanKey,
+            Authorization: `Bearer ${cleanKey}`,
+            'Content-Type': 'application/json'
+          }
+        }
+      );
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const rows = await response.json();
+      if (Array.isArray(rows) && rows.length > 0 && rows[0].data) {
+        const remote = rows[0].data;
+        if (remote.participants && Array.isArray(remote.participants)) {
+          setParticipants(remote.participants);
+        }
+        if (remote.results) setResults(remote.results);
+        if (remote.lockedRounds) setLockedRounds(remote.lockedRounds);
+        if (remote.lockedMatches) setLockedMatches(remote.lockedMatches);
+        if (remote.allPredictions) setAllPredictions(remote.allPredictions);
+      }
+
+      setCloudStatus('connected');
+      setLastSyncTime(new Date());
+      if (!silent) showToast('Live gegevens opgehaald uit Supabase! ☁️');
+    } catch (err) {
+      console.error('Supabase fetch fout:', err);
+      setCloudStatus('error');
+      if (!silent) showToast('Kon niet verbinden met Supabase. Controleer URL & Key.', 'error');
+    }
+  }, [isSupabaseConfigured, supabaseCfg, showToast]);
+
+  const pushToSupabase = useCallback(async (fullStateSnapshot) => {
+    if (!isSupabaseConfigured) return;
+
+    const cleanUrl = supabaseCfg.url.trim().replace(/\/$/, '');
+    const cleanKey = supabaseCfg.anonKey.trim();
+
+    isSavingRef.current = true;
+    setCloudStatus('syncing');
+
+    try {
+      const response = await fetch(
+        `${cleanUrl}/rest/v1/poule_state?on_conflict=id`,
+        {
+          method: 'POST',
+          headers: {
+            apikey: cleanKey,
+            Authorization: `Bearer ${cleanKey}`,
+            'Content-Type': 'application/json',
+            Prefer: 'resolution=merge-duplicates,return=minimal'
+          },
+          body: JSON.stringify({
+            id: 'allypally2027',
+            data: fullStateSnapshot,
+            updated_at: new Date().toISOString()
+          })
+        }
+      );
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      setCloudStatus('connected');
+      setLastSyncTime(new Date());
+    } catch (err) {
+      console.error('Supabase upsert fout:', err);
+      setCloudStatus('error');
+      showToast('Cloud-opslag mislukt (lokaal wel bewaard)', 'error');
+    } finally {
+      isSavingRef.current = false;
+    }
+  }, [isSupabaseConfigured, supabaseCfg, showToast]);
+
+  // Initiële sync + automatische achtergrond-polling elke 10 seconden
+  useEffect(() => {
+    if (!isSupabaseConfigured) {
+      setCloudStatus('local');
+      return;
+    }
+    pullFromSupabase(true);
+    const interval = setInterval(() => {
+      pullFromSupabase(true);
+    }, 10000);
+    return () => clearInterval(interval);
+  }, [isSupabaseConfigured, pullFromSupabase]);
+
+  // Centrale mutatie-helper die zowel lokale state als Supabase bijwerkt
+  const commitPouleUpdate = useCallback(
+    async (overrides = {}) => {
+      const nextState = {
+        participants: overrides.participants ?? participants,
+        results: overrides.results ?? results,
+        lockedRounds: overrides.lockedRounds ?? lockedRounds,
+        lockedMatches: overrides.lockedMatches ?? lockedMatches,
+        allPredictions: overrides.allPredictions ?? allPredictions
+      };
+
+      if (overrides.participants) setParticipants(overrides.participants);
+      if (overrides.results) setResults(overrides.results);
+      if (overrides.lockedRounds) setLockedRounds(overrides.lockedRounds);
+      if (overrides.lockedMatches) setLockedMatches(overrides.lockedMatches);
+      if (overrides.allPredictions) setAllPredictions(overrides.allPredictions);
+
+      await pushToSupabase(nextState);
+    },
+    [participants, results, lockedRounds, lockedMatches, allPredictions, pushToSupabase]
+  );
+
+  // --------------------------------------------------------------------------
+  // VOORSPELLINGEN & JOKER OPSLAAN (ALLEEN VOOR INGELOGDE DEELNEMER)
+  // --------------------------------------------------------------------------
+  const saveParticipantPrediction = async (participantId, matchId, scoreObj) => {
+    if (loggedInParticipantId !== participantId) {
+      setLoginCandidateId(participantId);
+      setLoginModalOpen(true);
+      showToast('Log eerst in met jouw 4-cijferige pincode om te voorspellen', 'error');
+      return;
+    }
+
+    const currentData = allPredictions[participantId] || { preds: {}, jokers: {} };
+    const updatedPreds = { ...(currentData.preds || {}) };
+
+    if (scoreObj === null) {
+      delete updatedPreds[matchId];
+    } else {
+      updatedPreds[matchId] = scoreObj;
+    }
+
+    const nextAllPredictions = {
+      ...allPredictions,
+      [participantId]: {
+        ...currentData,
+        preds: updatedPreds
+      }
+    };
+
+    await commitPouleUpdate({ allPredictions: nextAllPredictions });
+  };
+
+  const toggleParticipantJoker = async (participantId, roundId, matchId) => {
+    if (loggedInParticipantId !== participantId) {
+      setLoginCandidateId(participantId);
+      setLoginModalOpen(true);
+      showToast('Log eerst in met jouw 4-cijferige pincode om je Joker in te zetten', 'error');
+      return;
+    }
+
+    const currentData = allPredictions[participantId] || { preds: {}, jokers: {} };
+    const updatedJokers = { ...(currentData.jokers || {}) };
+
+    if (updatedJokers[roundId] === matchId) {
+      delete updatedJokers[roundId];
+      showToast(`Joker voor ${ROUND_CONFIG[roundId - 1].name} verwijderd`);
+    } else {
+      updatedJokers[roundId] = matchId;
+      showToast(`Gouden Joker ingezet op wedstrijd #${matchId}! (2x punten)`, 'gold');
+    }
+
+    const nextAllPredictions = {
+      ...allPredictions,
+      [participantId]: {
+        ...currentData,
+        jokers: updatedJokers
+      }
+    };
+
+    await commitPouleUpdate({ allPredictions: nextAllPredictions });
+  };
+
+  // --------------------------------------------------------------------------
+  // PERSOONLIJKE PINCODE INLOGGEN / INSTELLEN / UITLOGGEN
+  // --------------------------------------------------------------------------
+  const loginCandidate = useMemo(
+    () => participants.find(p => p.id === loginCandidateId) || participants[0],
+    [participants, loginCandidateId]
+  );
+
+  const handleParticipantAuthSubmit = async (e) => {
+    e.preventDefault();
+    setLoginError('');
+
+    if (!/^\d{4}$/.test(pinInput)) {
+      setLoginError('Voer een geldige pincode van precies 4 cijfers in.');
+      return;
+    }
+
+    // Geval A: Deze deelnemer heeft nog geen pincode ingesteld -> eerste keer aanmaken!
+    if (!loginCandidate?.pin) {
+      if (pinInput !== pinConfirmInput) {
+        setLoginError('De twee pincodes komen niet overeen.');
+        return;
+      }
+      const updatedParticipants = participants.map(p =>
+        p.id === loginCandidate.id ? { ...p, pin: pinInput } : p
+      );
+      await commitPouleUpdate({ participants: updatedParticipants });
+      setLoggedInParticipantId(loginCandidate.id);
+      setViewingParticipantId(loginCandidate.id);
+      try {
+        localStorage.setItem(STORAGE_KEY_SESSION, loginCandidate.id);
+      } catch {}
+      setLoginModalOpen(false);
+      setPinInput('');
+      setPinConfirmInput('');
+      showToast(`Welkom ${loginCandidate.name}! Jouw persoonlijke pincode is opgeslagen. 🎯`);
+      return;
+    }
+
+    // Geval B: Bestaande pincode controleren
+    if (loginCandidate.pin === pinInput) {
+      setLoggedInParticipantId(loginCandidate.id);
+      setViewingParticipantId(loginCandidate.id);
+      try {
+        localStorage.setItem(STORAGE_KEY_SESSION, loginCandidate.id);
+      } catch {}
+      setLoginModalOpen(false);
+      setPinInput('');
+      setPinConfirmInput('');
+      showToast(`Ingelogd als ${loginCandidate.name}! 🎯`);
+    } else {
+      setLoginError('Onjuiste pincode. Vraag eventueel de beheerder om je pincode te resetten.');
+    }
+  };
+
+  const handleLogoutParticipant = () => {
+    setLoggedInParticipantId(null);
+    try {
+      localStorage.removeItem(STORAGE_KEY_SESSION);
+    } catch {}
+    showToast('Je bent uitgelogd.');
+  };
+
+  // --------------------------------------------------------------------------
+  // BEREKENINGEN: BRACKET, LOCK-STATUS & RANGLIJSTEN
+  // --------------------------------------------------------------------------
+  const matches = useMemo(() => buildBracket(results), [results]);
+
+  const isMatchLocked = useCallback((match) => {
+    if (!match) return true;
+    if (match.s1 !== null && match.s2 !== null) return true; // Al gespeeld
+    if (lockedRounds[match.round]) return true;
+    if (lockedMatches[match.id]) return true;
+    return false;
+  }, [lockedRounds, lockedMatches]);
+
+  // Bereken stand voor alle 12 deelnemers (inclusief Pre-Finale stand voor de Kratjes-Race!)
+  const standings = useMemo(() => {
+    const list = participants.map((p) => {
+      const pData = allPredictions[p.id] || { preds: {}, jokers: {} };
+      const preds = pData.preds || {};
+      const jokers = pData.jokers || {};
+
+      let preFinalPoints = 0; // Rondes 1 t/m 6 (t/m Halve Finales -> bepaalt winnaar 11 kratten bier!)
+      let finalPoints = 0;    // Ronde 7 (Finale)
+      let correctWinners = 0;
+      let exactScores = 0;
+      let jokersHit = 0;
+      let jokersUsedCount = Object.keys(jokers).length;
+      let predictedCount = Object.keys(preds).length;
+
+      matches.forEach((m) => {
+        if (m.s1 === null || m.s2 === null) return;
+        const pred = preds[m.id];
+        if (!pred) return;
+
+        const hasJoker = jokers[m.round] === m.id;
+        const res = calculateMatchPoints(m, pred, hasJoker);
+
+        if (m.round < 7) {
+          preFinalPoints += res.points;
+        } else {
+          finalPoints += res.points;
+        }
+
+        if (res.correctWinner) correctWinners++;
+        if (res.exactScore) exactScores++;
+        if (hasJoker && res.correctWinner) jokersHit++;
+      });
+
+      const totalPoints = preFinalPoints + finalPoints;
+
+      return {
+        ...p,
+        preFinalPoints,
+        finalPoints,
+        totalPoints,
+        correctWinners,
+        exactScores,
+        jokersHit,
+        jokersUsedCount,
+        predictedCount
+      };
+    });
+
+    const sortedTotal = [...list].sort((a, b) => {
+      if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
+      if (b.exactScores !== a.exactScores) return b.exactScores - a.exactScores;
+      if (b.correctWinners !== a.correctWinners) return b.correctWinners - a.correctWinners;
+      return a.name.localeCompare(b.name);
+    });
+
+    const sortedPreFinal = [...list].sort((a, b) => {
+      if (b.preFinalPoints !== a.preFinalPoints) return b.preFinalPoints - a.preFinalPoints;
+      if (b.exactScores !== a.exactScores) return b.exactScores - a.exactScores;
+      if (b.correctWinners !== a.correctWinners) return b.correctWinners - a.correctWinners;
+      return a.name.localeCompare(b.name);
+    });
+
+    return {
+      sortedTotal,
+      beerLeader: sortedPreFinal[0],
+      beerRunnerUp: sortedPreFinal[1],
+      preFinalOrder: sortedPreFinal
+    };
+  }, [participants, allPredictions, matches]);
+
+  const completedMatchesCount = useMemo(
+    () => matches.filter(m => m.s1 !== null && m.s2 !== null).length,
+    [matches]
+  );
+
+  const semiFinalsComplete = useMemo(() => {
+    const sf1 = matches.find(m => m.id === 125);
+    const sf2 = matches.find(m => m.id === 126);
+    return sf1?.winner && sf2?.winner;
+  }, [matches]);
+
+  const loggedInParticipant = useMemo(
+    () => participants.find(p => p.id === loggedInParticipantId) || null,
+    [participants, loggedInParticipantId]
+  );
+
+  const viewedParticipant = useMemo(
+    () => participants.find(p => p.id === viewingParticipantId) || participants[0],
+    [participants, viewingParticipantId]
+  );
+
+  const canEditViewedParticipant = Boolean(
+    loggedInParticipant && loggedInParticipant.id === viewedParticipant?.id
+  );
+
+  // Gefilterde wedstrijden voor het Voorspellen-tabblad
+  const filteredPredictMatches = useMemo(() => {
+    const pData = allPredictions[viewingParticipantId] || { preds: {} };
+    return matches.filter(m => {
+      if (m.round !== selectedRound) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        if (!m.p1.toLowerCase().includes(q) && !m.p2.toLowerCase().includes(q)) return false;
+      }
+      if (filterMode === 'nlbe') {
+        if (!isLowCountriesPlayer(m.p1) && !isLowCountriesPlayer(m.p2)) return false;
+      } else if (filterMode === 'todo') {
+        if (pData.preds?.[m.id]) return false;
+      } else if (filterMode === 'done') {
+        if (!pData.preds?.[m.id]) return false;
+      }
+      return true;
+    });
+  }, [matches, selectedRound, searchQuery, filterMode, allPredictions, viewingParticipantId]);
+
+  // --------------------------------------------------------------------------
+  // HANDLERS VOOR ADMIN & CLOUD KOPPELING
+  // --------------------------------------------------------------------------
+  const handleAdminUnlock = (e) => {
+    e.preventDefault();
+    if (adminPinInput.trim() === '180') {
+      setIsAdminUnlocked(true);
+      setAdminError('');
+      setAdminPinInput('');
+      showToast('Beheerdersmodus ontgrendeld! 🎯');
+    } else {
+      setAdminError('Onjuiste pincode. Hint: de hoogste score met 3 pijlen.');
+    }
+  };
+
+  const handleSetOfficialResult = async (matchId, s1, s2) => {
+    const nextResults = { ...results };
+    if (s1 === null || s2 === null) {
+      delete nextResults[matchId];
+      showToast(`Uitslag wedstrijd #${matchId} gewist`);
+    } else {
+      nextResults[matchId] = { s1, s2 };
+      showToast(`Uitslag #${matchId} opgeslagen (${s1}-${s2})! Winnaar doorgeschoven.`);
+    }
+    await commitPouleUpdate({ results: nextResults });
+  };
+
+  const handleSaveParticipantsAdmin = async () => {
+    const updated = participants.map(p => {
+      const draft = draftParticipants[p.id];
+      if (!draft) return p;
+      const cleanName = (draft.name || '').trim() || p.name;
+      const cleanPin = /^\d{4}$/.test(draft.pin || '') ? draft.pin : null;
+      return { ...p, name: cleanName, pin: cleanPin };
+    });
+    await commitPouleUpdate({ participants: updated });
+    setEditingParticipants(false);
+    showToast('Deelnemersnamen en pincodes opgeslagen!');
+  };
+
+  const handleSaveSupabaseConfig = async (e) => {
+    e.preventDefault();
+    const nextCfg = {
+      url: draftSupaUrl.trim(),
+      anonKey: draftSupaKey.trim()
+    };
+    setSupabaseCfg(nextCfg);
+    try {
+      localStorage.setItem(STORAGE_KEY_SUPABASE, JSON.stringify(nextCfg));
+    } catch {}
+    if (nextCfg.url && nextCfg.anonKey) {
+      showToast('Supabase gegevens opgeslagen! Verbinding testen...');
+    } else {
+      setCloudStatus('local');
+      showToast('Supabase koppeling gewist (terug naar lokale modus).');
+    }
+  };
+
+  const handleCopySql = async () => {
+    let copied = false;
+
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(SUPABASE_SETUP_SQL);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      try {
+        const textArea = document.createElement('textarea');
+        textArea.value = SUPABASE_SETUP_SQL;
+        textArea.setAttribute('readonly', '');
+        textArea.style.position = 'fixed';
+        textArea.style.top = '-9999px';
+        textArea.style.left = '-9999px';
+        document.body.appendChild(textArea);
+        textArea.focus();
+        textArea.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(textArea);
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
+      setSqlCopied(true);
+      showToast('SQL Setup Script gekopieerd naar klembord!');
+      setTimeout(() => setSqlCopied(false), 3000);
+    } else {
+      setShowSqlBox(true);
+      showToast('Klembord geblokkeerd door browser — kopieer het SQL-blok hieronder handmatig.', 'gold');
+    }
+  };
+
+  // ============================================================================
+  // RENDER
+  // ============================================================================
+  return (
+    <div className="min-h-screen bg-[#0B0F17] text-slate-100 font-sans selection:bg-emerald-500 selection:text-slate-950 pb-20">
+      {/* TOAST NOTIFICATIE */}
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 animate-bounce">
+          <div className={`flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-2xl border backdrop-blur-md text-sm font-semibold ${
+            toast.type === 'error'
+              ? 'bg-red-950/90 border-red-500/50 text-red-200'
+              : toast.type === 'gold'
+              ? 'bg-amber-950/90 border-amber-400/60 text-amber-200'
+              : 'bg-emerald-950/90 border-emerald-500/50 text-emerald-200'
+          }`}>
+            {toast.type === 'gold' ? <Star className="w-4 h-4 text-amber-400 fill-amber-400" /> : <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
+            <span>{toast.message}</span>
+          </div>
+        </div>
+      )}
+
+      {/* INLOGGEN / PINCODE MODAL VOOR DEELNEMERS */}
+      {loginModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl p-6 shadow-2xl space-y-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center">
+                  <KeyRound className="w-5 h-5 text-emerald-400" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-black text-white">Inloggen als Deelnemer</h3>
+                  <p className="text-xs text-slate-400">Bescherm je voorspellingen & Joker met 4 cijfers</p>
+                </div>
+              </div>
+              <button
+                onClick={() => {
+                  setLoginModalOpen(false);
+                  setPinInput('');
+                  setPinConfirmInput('');
+                  setLoginError('');
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleParticipantAuthSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                  1. Kies jouw naam
+                </label>
+                <select
+                  value={loginCandidateId}
+                  onChange={(e) => {
+                    setLoginCandidateId(e.target.value);
+                    setPinInput('');
+                    setPinConfirmInput('');
+                    setLoginError('');
+                  }}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm font-bold text-white focus:outline-none focus:border-emerald-500"
+                >
+                  {participants.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} {p.pin ? '🔒' : '(Nog geen pincode)'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {!loginCandidate?.pin ? (
+                <div className="space-y-3 bg-emerald-950/20 border border-emerald-500/30 rounded-xl p-3.5">
+                  <div className="text-xs text-emerald-300 font-semibold">
+                    Eerste keer inloggen voor <strong>{loginCandidate?.name}</strong>! Kies een eigen 4-cijferige pincode zodat alleen jij jouw voorspellingen kunt invullen.
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      Kies 4-cijferige pincode
+                    </label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={pinInput}
+                      onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="••••"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2 text-center text-xl font-black tracking-[0.5em] text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      Bevestig pincode
+                    </label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={pinConfirmInput}
+                      onChange={(e) => setPinConfirmInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="••••"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2 text-center text-xl font-black tracking-[0.5em] text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                    2. Voer jouw 4-cijferige pincode in
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    autoFocus
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="••••"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-center text-2xl font-black tracking-[0.5em] text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              )}
+
+              {loginError && (
+                <div className="text-xs text-rose-400 font-semibold bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-2">
+                  {loginError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm transition shadow-lg shadow-emerald-500/20"
+              >
+                {!loginCandidate?.pin ? 'Pincode Instellen & Inloggen' : 'Inloggen'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* TOP HEADER: ALLY PALLY ARENA */}
+      <header className="sticky top-0 z-40 bg-[#0B0F17]/95 backdrop-blur-md border-b border-slate-800/80">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+          {/* Logo & Titel */}
+          <div className="flex items-center gap-3">
+            <div className="relative w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-500 via-emerald-600 to-red-600 p-0.5 shadow-lg shadow-emerald-500/20">
+              <div className="w-full h-full bg-[#0B0F17] rounded-[14px] flex items-center justify-center relative overflow-hidden">
+                <Target className="w-6 h-6 text-emerald-400" />
+                <span className="absolute -bottom-1 -right-1 text-[9px] font-black bg-red-600 text-white px-1 rounded">180</span>
+              </div>
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-lg sm:text-xl font-black tracking-tight text-white">
+                  ALLY PALLY <span className="text-emerald-400">2027</span>
+                </h1>
+                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                  WK DARTS POULE
+                </span>
+              </div>
+              <div className="text-xs text-slate-400 flex items-center gap-2 flex-wrap">
+                <span>11 dec 2026 – 3 jan 2027</span>
+                <span>•</span>
+                {cloudStatus === 'connected' ? (
+                  <button
+                    onClick={() => pullFromSupabase(false)}
+                    title="Klik om direct opnieuw te synchroniseren"
+                    className="inline-flex items-center gap-1 text-emerald-400 hover:underline font-semibold"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                    Live Cloud Sync
+                  </button>
+                ) : cloudStatus === 'syncing' ? (
+                  <span className="inline-flex items-center gap-1 text-sky-400 font-semibold">
+                    <RefreshCw className="w-3 h-3 animate-spin" /> Synchroniseren...
+                  </span>
+                ) : cloudStatus === 'error' ? (
+                  <button
+                    onClick={() => setActiveTab('admin')}
+                    className="inline-flex items-center gap-1 text-rose-400 font-semibold hover:underline"
+                  >
+                    <WifiOff className="w-3 h-3" /> Cloud fout (controleer Beheer)
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => setActiveTab('admin')}
+                    className="inline-flex items-center gap-1 text-amber-400/90 font-semibold hover:underline"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-amber-400" />
+                    Lokale modus (koppel Supabase in Beheer)
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Persoonlijke Login Status / Actie */}
+          <div className="flex items-center gap-2">
+            {loggedInParticipant ? (
+              <div className="flex items-center gap-2 bg-emerald-500/10 border border-emerald-500/40 rounded-xl px-3 py-1.5">
+                <div className={`w-6 h-6 rounded-full ${loggedInParticipant.avatarColor} flex items-center justify-center text-[10px] font-black text-slate-950`}>
+                  {loggedInParticipant.name.slice(0, 2).toUpperCase()}
+                </div>
+                <div className="text-xs">
+                  <span className="text-slate-400 hidden sm:inline">Ingelogd: </span>
+                  <strong className="text-white font-extrabold">{loggedInParticipant.name}</strong>
+                </div>
+                <button
+                  onClick={handleLogoutParticipant}
+                  title="Uitloggen of wisselen van speler"
+                  className="ml-1 p-1 rounded-lg text-slate-300 hover:text-rose-400 hover:bg-slate-800/80 transition"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => {
+                  setLoginCandidateId(viewingParticipantId || 'p1');
+                  setLoginModalOpen(true);
+                }}
+                className="flex items-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm px-3.5 py-2 rounded-xl transition shadow-lg shadow-emerald-500/20"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>Inloggen (Pincode)</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* NAVIGATIE TABS */}
+        <nav className="max-w-7xl mx-auto px-4 sm:px-6 flex overflow-x-auto no-scrollbar border-t border-slate-800/60">
+          {[
+            { id: 'stand', label: 'Stand & Kratjes-Race', icon: Trophy },
+            { id: 'voorspellen', label: 'Voorspellen', icon: Target },
+            { id: 'vergelijken', label: 'Vergelijken', icon: Users },
+            { id: 'admin', label: 'Beheer & Cloud', icon: Shield },
+            { id: 'regels', label: 'Spelregels', icon: Info },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id)}
+                className={`flex items-center gap-2 px-4 py-3 text-sm font-bold border-b-2 transition-all whitespace-nowrap ${
+                  active
+                    ? 'border-emerald-400 text-emerald-400 bg-emerald-500/5'
+                    : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/30'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </header>
+
+      {/* KRATJE BIER FINALE-RACE BANNER (ALTIJD ZICHTBAAR BOVENAAN) */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5">
+        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-500/20 via-slate-900 to-emerald-500/15 border border-amber-500/40 p-4 sm:p-5 shadow-xl">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex items-start sm:items-center gap-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center shrink-0">
+                <Beer className="w-7 h-7 text-amber-400" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-black uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500 text-slate-950">
+                    {semiFinalsComplete ? 'WINNAAR KRATJES-RACE BEKEND!' : 'KRATJE BIER FINALE-RACE'}
+                  </span>
+                  <span className="text-xs text-slate-400">
+                    Stand t/m Halve Finales (vóór zo 3 jan 2027)
+                  </span>
+                </div>
+                <h2 className="text-base sm:text-lg font-extrabold text-white mt-1">
+                  {completedMatchesCount === 0 ? (
+                    <>De race om <span className="text-amber-400">11 kratten bier</span> + de Finale-avond bij de winnaar gaat bijna los!</>
+                  ) : (
+                    <>
+                      Koploper: <span className="text-amber-400">{standings.beerLeader?.name}</span>{' '}
+                      <span className="text-sm font-semibold text-slate-300">
+                        ({standings.beerLeader?.preFinalPoints} pt t/m HF
+                        {standings.beerRunnerUp ? ` • +${standings.beerLeader.preFinalPoints - standings.beerRunnerUp.preFinalPoints} pt op ${standings.beerRunnerUp.name}` : ''})
+                      </span>
+                    </>
+                  )}
+                </h2>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 self-start md:self-center bg-slate-950/70 border border-slate-800 rounded-xl px-3.5 py-2">
+              <div className="text-right">
+                <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Voortgang WK</div>
+                <div className="text-sm font-black text-emerald-400">{completedMatchesCount} / 127 duels</div>
+              </div>
+              <div className="w-16 h-2 bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-emerald-500 to-amber-400 transition-all duration-500"
+                  style={{ width: `${Math.round((completedMatchesCount / 127) * 100)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* HOOFDINHOUD PER TABBLAD */}
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-6">
+        {/* ==================================================================
+            TAB 1: STAND & KRATJES-RACE
+           ================================================================== */}
+        {activeTab === 'stand' && (
+          <div className="space-y-6">
+            {/* Statistiek Tegels */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+              <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4">
+                <div className="flex items-center justify-between text-slate-400 text-xs font-semibold mb-1">
+                  <span>KOPLOPER TOTAAL</span>
+                  <Crown className="w-4 h-4 text-emerald-400" />
+                </div>
+                <div className="text-lg sm:text-xl font-black text-white truncate">
+                  {standings.sortedTotal[0]?.name}
+                </div>
+                <div className="text-xs text-emerald-400 font-bold mt-0.5">
+                  {standings.sortedTotal[0]?.totalPoints} punten totaal
+                </div>
+              </div>
+
+              <div className="bg-slate-900/80 border border-amber-500/30 rounded-2xl p-4">
+                <div className="flex items-center justify-between text-amber-400/90 text-xs font-semibold mb-1">
+                  <span>KOPLOPER KRATJES-RACE</span>
+                  <Beer className="w-4 h-4 text-amber-400" />
+                </div>
+                <div className="text-lg sm:text-xl font-black text-white truncate">
+                  {standings.beerLeader?.name}
+                </div>
+                <div className="text-xs text-amber-400 font-bold mt-0.5">
+                  {standings.beerLeader?.preFinalPoints} pt (t/m Halve Finales)
+                </div>
+              </div>
+
+              <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4">
+                <div className="flex items-center justify-between text-slate-400 text-xs font-semibold mb-1">
+                  <span>JOUW STAND ({(loggedInParticipant || viewedParticipant)?.name})</span>
+                  <Target className="w-4 h-4 text-sky-400" />
+                </div>
+                {(() => {
+                  const targetP = loggedInParticipant || viewedParticipant;
+                  const idx = standings.sortedTotal.findIndex(s => s.id === targetP?.id);
+                  const me = standings.sortedTotal[idx];
+                  return (
+                    <>
+                      <div className="text-lg sm:text-xl font-black text-white">
+                        #{idx + 1} <span className="text-sm font-bold text-slate-400">({me?.totalPoints ?? 0} pt)</span>
+                      </div>
+                      <div className="text-xs text-slate-400 mt-0.5">
+                        {me?.predictedCount ?? 0}/127 voorspeld • {7 - (me?.jokersUsedCount ?? 0)} jokers over
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+
+              <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4">
+                <div className="flex items-center justify-between text-slate-400 text-xs font-semibold mb-1">
+                  <span>MEESTE EXACTE STANDEN</span>
+                  <Flame className="w-4 h-4 text-rose-400" />
+                </div>
+                {(() => {
+                  const topExact = [...standings.sortedTotal].sort((a, b) => b.exactScores - a.exactScores)[0];
+                  return (
+                    <>
+                      <div className="text-lg sm:text-xl font-black text-white truncate">
+                        {topExact?.name}
+                      </div>
+                      <div className="text-xs text-rose-400 font-bold mt-0.5">
+                        {topExact?.exactScores ?? 0}x bullseye (5 pt)
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            </div>
+
+            {/* Hoofdtabel Klassement */}
+            <div className="bg-slate-900/90 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+              <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
+                    <Trophy className="w-5 h-5 text-emerald-400" />
+                    Live Klassement (12 Deelnemers)
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    De kolom <span className="text-amber-400 font-semibold">Pre-Finale (Bier)</span> bepaalt wie op zondag 3 januari 11 kratten bier ontvangt!
+                  </p>
+                </div>
+                <button
+                  onClick={() => {
+                    if (!loggedInParticipant) {
+                      setLoginModalOpen(true);
+                    } else {
+                      setViewingParticipantId(loggedInParticipant.id);
+                      setActiveTab('voorspellen');
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs transition flex items-center gap-1.5"
+                >
+                  <Target className="w-4 h-4" />
+                  {loggedInParticipant ? 'Naar mijn voorspellingen' : 'Inloggen & voorspellen'}
+                </button>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-950/70 text-[11px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+                      <th className="py-3.5 px-4 font-bold">#</th>
+                      <th className="py-3.5 px-4 font-bold">Deelnemer</th>
+                      <th className="py-3.5 px-3 font-bold text-center text-amber-400">
+                        <span className="inline-flex items-center gap-1">
+                          <Beer className="w-3.5 h-3.5" /> Pre-Finale
+                        </span>
+                      </th>
+                      <th className="py-3.5 px-3 font-bold text-center">Finale</th>
+                      <th className="py-3.5 px-4 font-bold text-center text-emerald-400">Totaal Pt</th>
+                      <th className="py-3.5 px-3 font-bold text-center hidden sm:table-cell">Winnaars</th>
+                      <th className="py-3.5 px-3 font-bold text-center hidden sm:table-cell">Exact (5pt)</th>
+                      <th className="py-3.5 px-3 font-bold text-center hidden md:table-cell">Jokers</th>
+                      <th className="py-3.5 px-4 font-bold text-right hidden lg:table-cell">Ingevuld</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70 text-sm">
+                    {standings.sortedTotal.map((player, index) => {
+                      const isBeerLeader = standings.beerLeader?.id === player.id;
+                      const isMe = player.id === loggedInParticipantId;
+                      return (
+                        <tr
+                          key={player.id}
+                          onClick={() => {
+                            setViewingParticipantId(player.id);
+                            setActiveTab('voorspellen');
+                          }}
+                          className={`cursor-pointer transition-colors ${
+                            isMe
+                              ? 'bg-emerald-500/10 hover:bg-emerald-500/15'
+                              : 'hover:bg-slate-800/40'
+                          }`}
+                        >
+                          <td className="py-3.5 px-4 font-black">
+                            {index === 0 ? (
+                              <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">
+                                1
+                              </span>
+                            ) : index === 1 ? (
+                              <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-slate-700/50 text-slate-200">
+                                2
+                              </span>
+                            ) : index === 2 ? (
+                              <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-amber-900/30 text-amber-500">
+                                3
+                              </span>
+                            ) : (
+                              <span className="pl-2 text-slate-400">{index + 1}</span>
+                            )}
+                          </td>
+
+                          <td className="py-3.5 px-4">
+                            <div className="flex items-center gap-2.5">
+                              <div className={`w-8 h-8 rounded-full ${player.avatarColor} flex items-center justify-center text-xs font-black text-slate-950 shrink-0`}>
+                                {player.name.slice(0, 2).toUpperCase()}
+                              </div>
+                              <div>
+                                <div className="font-bold text-white flex items-center gap-1.5 flex-wrap">
+                                  <span>{player.name}</span>
+                                  {isMe && (
+                                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                                      JIJ
+                                    </span>
+                                  )}
+                                  {isBeerLeader && (
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-500 text-slate-950">
+                                      <Beer className="w-3 h-3" /> 11 KRATTEN
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 px-3 text-center font-extrabold text-amber-400">
+                            {player.preFinalPoints}
+                          </td>
+
+                          <td className="py-3.5 px-3 text-center font-semibold text-slate-400">
+                            {player.finalPoints}
+                          </td>
+
+                          <td className="py-3.5 px-4 text-center">
+                            <span className="inline-block px-3 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 font-black text-base border border-emerald-500/30">
+                              {player.totalPoints}
+                            </span>
+                          </td>
+
+                          <td className="py-3.5 px-3 text-center text-slate-300 font-semibold hidden sm:table-cell">
+                            {player.correctWinners}
+                          </td>
+
+                          <td className="py-3.5 px-3 text-center text-rose-400 font-bold hidden sm:table-cell">
+                            {player.exactScores}
+                          </td>
+
+                          <td className="py-3.5 px-3 text-center hidden md:table-cell">
+                            <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-300 bg-amber-500/10 px-2 py-1 rounded-lg border border-amber-500/20">
+                              <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                              {player.jokersHit}/{player.jokersUsedCount}
+                            </span>
+                          </td>
+
+                          <td className="py-3.5 px-4 text-right text-xs text-slate-400 font-medium hidden lg:table-cell">
+                            {player.predictedCount} / 127
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================================================================
+            TAB 2: VOORSPELLEN (ALLE 127 WEDSTRIJDEN + JOKER + PIN-BESCHERMING)
+           ================================================================== */}
+        {activeTab === 'voorspellen' && (
+          <div className="space-y-5">
+            {/* Melding als gebruiker nog niet is ingelogd of kaart van een vriend bekijkt */}
+            {!canEditViewedParticipant && (
+              <div className="bg-amber-500/15 border border-amber-400/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <Lock className="w-5 h-5 text-amber-400 shrink-0" />
+                  <div className="text-xs sm:text-sm text-amber-100">
+                    {!loggedInParticipant ? (
+                      <>Je bekijkt de kaart van <strong>{viewedParticipant?.name}</strong> in alleen-lezen modus. Log in met jouw 4-cijferige pincode om zelf te voorspellen.</>
+                    ) : (
+                      <>Je bekijkt nu de kaart van <strong>{viewedParticipant?.name}</strong> (alleen-lezen). Klik hiernaast om terug te gaan naar jouw eigen kaart (<strong>{loggedInParticipant.name}</strong>).</>
+                    )}
+                  </div>
+                </div>
+                {!loggedInParticipant ? (
+                  <button
+                    onClick={() => {
+                      setLoginCandidateId(viewedParticipant?.id || 'p1');
+                      setLoginModalOpen(true);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs shrink-0 transition"
+                  >
+                    Inloggen met Pincode
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => setViewingParticipantId(loggedInParticipant.id)}
+                    className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs shrink-0 transition"
+                  >
+                    Mijn eigen kaart ({loggedInParticipant.name})
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Bovenbalk: Ronde Selectie & Kaartkiezer */}
+            <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-lg font-black text-white flex items-center gap-2">
+                      <Target className="w-5 h-5 text-emerald-400" />
+                      Kaart van:
+                    </h2>
+                    <select
+                      value={viewingParticipantId}
+                      onChange={(e) => setViewingParticipantId(e.target.value)}
+                      className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-sm font-black text-emerald-400 focus:outline-none focus:border-emerald-500"
+                    >
+                      {participants.map(p => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} {p.id === loggedInParticipantId ? '(Jij - Bewerkbaar)' : '(Alleen-lezen)'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Tik op een setstand om direct op te slaan. Gebruik <span className="text-amber-400 font-bold">1 Gouden Joker</span> per ronde voor 2x punten!
+                  </p>
+                </div>
+
+                {/* Joker Status voor geselecteerde ronde */}
+                {(() => {
+                  const pData = allPredictions[viewingParticipantId] || { jokers: {} };
+                  const jokerMatchId = pData.jokers?.[selectedRound];
+                  const roundCfg = ROUND_CONFIG[selectedRound - 1];
+                  return (
+                    <div className={`flex items-center gap-2.5 px-3.5 py-2 rounded-xl border text-xs font-bold ${
+                      jokerMatchId
+                        ? 'bg-amber-500/15 border-amber-400/50 text-amber-300'
+                        : 'bg-slate-950 border-slate-800 text-slate-300'
+                    }`}>
+                      <Star className={`w-4 h-4 ${jokerMatchId ? 'text-amber-400 fill-amber-400' : 'text-slate-500'}`} />
+                      {jokerMatchId ? (
+                        <span>Joker {roundCfg.short} ingezet op <strong>Wedstrijd #{jokerMatchId}</strong></span>
+                      ) : (
+                        <span>Joker {roundCfg.short}: <strong>Nog beschikbaar!</strong></span>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {/* Ronde Tabs */}
+              <div className="flex overflow-x-auto gap-2 pb-1 no-scrollbar">
+                {ROUND_CONFIG.map((r) => {
+                  const pData = allPredictions[viewingParticipantId] || { preds: {}, jokers: {} };
+                  const roundMatches = matches.filter(m => m.round === r.id);
+                  const filledInRound = roundMatches.filter(m => pData.preds?.[m.id]).length;
+                  const hasJokerInRound = Boolean(pData.jokers?.[r.id]);
+                  const active = selectedRound === r.id;
+
+                  return (
+                    <button
+                      key={r.id}
+                      onClick={() => setSelectedRound(r.id)}
+                      className={`px-3.5 py-2.5 rounded-xl border text-left transition shrink-0 ${
+                        active
+                          ? 'bg-emerald-500 text-slate-950 border-emerald-400 font-black shadow-lg shadow-emerald-500/20'
+                          : 'bg-slate-950/80 text-slate-300 border-slate-800 hover:border-slate-700 font-bold'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span>{r.name}</span>
+                        {hasJokerInRound && (
+                          <Star className={`w-3.5 h-3.5 ${active ? 'fill-slate-950 text-slate-950' : 'fill-amber-400 text-amber-400'}`} />
+                        )}
+                      </div>
+                      <div className={`text-[11px] mt-0.5 ${active ? 'text-slate-900 font-extrabold' : 'text-slate-400'}`}>
+                        {filledInRound}/{r.count} ingevuld
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Zoeken & Filteren */}
+              <div className="flex flex-col sm:flex-row gap-3 pt-1">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Zoek speler (bijv. Littler, Van Gerwen, Noppert)..."
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-4 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div className="flex gap-1.5 flex-wrap">
+                  {[
+                    { id: 'all', label: 'Alles' },
+                    { id: 'nlbe', label: '🇳🇱🇧🇪 NL / BE' },
+                    { id: 'todo', label: 'Nog invullen' },
+                    { id: 'done', label: 'Ingevuld' }
+                  ].map(f => (
+                    <button
+                      key={f.id}
+                      onClick={() => setFilterMode(f.id)}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition ${
+                        filterMode === f.id
+                          ? 'bg-slate-800 text-emerald-400 border-emerald-500/40'
+                          : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Info Format huidige ronde */}
+            <div className="flex items-center justify-between text-xs text-slate-400 px-1">
+              <span>Format: <strong className="text-slate-200">{ROUND_CONFIG[selectedRound - 1].desc}</strong></span>
+              <span>{filteredPredictMatches.length} wedstrijden getoond</span>
+            </div>
+
+            {/* Lijst met Wedstrijdkaarten */}
+            {filteredPredictMatches.length === 0 ? (
+              <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-10 text-center">
+                <p className="text-slate-400 font-semibold">Geen wedstrijden gevonden voor dit filter.</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {filteredPredictMatches.map((match) => {
+                  const pData = allPredictions[viewingParticipantId] || { preds: {}, jokers: {} };
+                  const pred = pData.preds?.[match.id] || null;
+                  const hasJoker = pData.jokers?.[match.round] === match.id;
+                  const matchLocked = isMatchLocked(match);
+                  const interactionDisabled = matchLocked || !canEditViewedParticipant;
+                  const validScores = getValidScoresForRound(match.round);
+                  const scoreEval = calculateMatchPoints(match, pred, hasJoker);
+                  const isFinished = match.s1 !== null && match.s2 !== null;
+
+                  return (
+                    <div
+                      key={match.id}
+                      className={`rounded-2xl border p-4 transition-all ${
+                        hasJoker
+                          ? 'bg-gradient-to-br from-amber-950/30 via-slate-900 to-slate-900 border-amber-400/60 shadow-lg shadow-amber-500/10'
+                          : pred
+                          ? 'bg-slate-900/95 border-emerald-500/30'
+                          : 'bg-slate-900/70 border-slate-800'
+                      }`}
+                    >
+                      {/* Kaart Header: Wedstrijdnummer, Status & Joker knop */}
+                      <div className="flex items-center justify-between gap-2 mb-3">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-black px-2 py-0.5 rounded bg-slate-800 text-slate-300">
+                            #{match.id}
+                          </span>
+                          {matchLocked ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded-full border border-rose-500/20">
+                              <Lock className="w-3 h-3" /> {isFinished ? 'Gespeeld' : 'Gesloten'}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400/90">
+                              Open
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {isFinished && (
+                            <span className={`text-xs font-black px-2.5 py-0.5 rounded-full ${
+                              scoreEval.points > 0
+                                ? 'bg-emerald-500 text-slate-950'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}>
+                              +{scoreEval.points} pt
+                            </span>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={interactionDisabled}
+                            onClick={() => toggleParticipantJoker(viewingParticipantId, match.round, match.id)}
+                            title={interactionDisabled ? 'Alleen beschikbaar voor je eigen open wedstrijden' : 'Zet Gouden Joker in (2x punten)'}
+                            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${
+                              hasJoker
+                                ? 'bg-amber-400 text-slate-950 border-amber-300 shadow-sm'
+                                : interactionDisabled
+                                ? 'bg-slate-900 text-slate-600 border-slate-800 cursor-not-allowed'
+                                : 'bg-slate-950 text-amber-400/80 border-slate-700 hover:border-amber-400/60 hover:text-amber-300'
+                            }`}
+                          >
+                            <Star className={`w-3.5 h-3.5 ${hasJoker ? 'fill-slate-950' : ''}`} />
+                            <span>{hasJoker ? 'JOKER ACTIEF (2x)' : 'Joker'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Spelers & Huidige Keuze / Echte Uitslag */}
+                      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 bg-slate-950/80 rounded-xl p-3 border border-slate-800/80 mb-3">
+                        <div className="text-left">
+                          <div className={`text-sm font-extrabold leading-tight ${
+                            match.winner === match.p1 ? 'text-emerald-400' : 'text-white'
+                          }`}>
+                            {match.p1} {isLowCountriesPlayer(match.p1) && '🇳🇱'}
+                          </div>
+                        </div>
+
+                        <div className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-center min-w-[68px]">
+                          {isFinished ? (
+                            <div>
+                              <div className="text-[9px] uppercase text-slate-400 font-bold">Uitslag</div>
+                              <div className="text-sm font-black text-emerald-400">{match.s1} - {match.s2}</div>
+                            </div>
+                          ) : pred ? (
+                            <div>
+                              <div className="text-[9px] uppercase text-slate-400 font-bold">Tip</div>
+                              <div className="text-sm font-black text-amber-400">{pred.s1} - {pred.s2}</div>
+                            </div>
+                          ) : (
+                            <span className="text-xs font-black text-slate-500">VS</span>
+                          )}
+                        </div>
+
+                        <div className="text-right">
+                          <div className={`text-sm font-extrabold leading-tight ${
+                            match.winner === match.p2 ? 'text-emerald-400' : 'text-white'
+                          }`}>
+                            {isLowCountriesPlayer(match.p2) && '🇳🇱 '}{match.p2}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Snelkeuze Set-Stand Knoppen */}
+                      <div>
+                        <div className="flex flex-wrap gap-1.5 justify-center">
+                          {validScores.map(([s1, s2]) => {
+                            const isSelected = pred && pred.s1 === s1 && pred.s2 === s2;
+                            const isP1Win = s1 > s2;
+                            return (
+                              <button
+                                key={`${s1}-${s2}`}
+                                type="button"
+                                disabled={interactionDisabled}
+                                onClick={() =>
+                                  saveParticipantPrediction(
+                                    viewingParticipantId,
+                                    match.id,
+                                    isSelected ? null : { s1, s2 }
+                                  )
+                                }
+                                className={`px-2.5 py-1.5 rounded-lg text-xs font-black transition border ${
+                                  isSelected
+                                    ? isP1Win
+                                      ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow-md shadow-emerald-500/20'
+                                      : 'bg-sky-500 text-slate-950 border-sky-400 shadow-md shadow-sky-500/20'
+                                    : interactionDisabled
+                                    ? 'bg-slate-950/50 text-slate-600 border-slate-800/60 cursor-not-allowed'
+                                    : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600 hover:bg-slate-800'
+                                }`}
+                              >
+                                {s1}-{s2}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {isFinished && pred && (
+                          <div className="mt-2 text-center text-[11px] text-slate-400">
+                            Voorspelling: <strong className="text-slate-200">{pred.s1}-{pred.s2}</strong>
+                            {scoreEval.exactScore && <span className="text-emerald-400 font-bold"> • Exacte setstand! 🎯</span>}
+                            {!scoreEval.exactScore && scoreEval.correctWinner && <span className="text-sky-400 font-bold"> • Juiste winnaar!</span>}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ==================================================================
+            TAB 3: VOORSPELLINGEN VERGELIJKEN (ALLE 12 VRIENDEN)
+           ================================================================== */}
+        {activeTab === 'vergelijken' && (
+          <div className="space-y-5">
+            <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 sm:p-5">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-lg font-black text-white flex items-center gap-2">
+                    <Users className="w-5 h-5 text-emerald-400" />
+                    Voorspellingen Vergelijken per Wedstrijd
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Bekijk wat alle 12 vrienden hebben ingevuld en wie zijn Gouden Joker heeft ingezet.
+                  </p>
+                </div>
+
+                <div className="w-full md:w-96">
+                  <label className="block text-[11px] uppercase font-bold text-slate-400 mb-1">
+                    Kies wedstrijd (#1 t/m #127)
+                  </label>
+                  <select
+                    value={compareMatchId}
+                    onChange={(e) => setCompareMatchId(Number(e.target.value))}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-sm font-bold text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    {matches.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        #{m.id} ({ROUND_CONFIG[m.round - 1].short}): {m.p1} vs {m.p2} {m.s1 !== null ? `[${m.s1}-${m.s2}]` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {(() => {
+              const m = matches.find(item => item.id === compareMatchId) || matches[0];
+              const isFinished = m.s1 !== null && m.s2 !== null;
+              let p1PickCount = 0;
+              let p2PickCount = 0;
+
+              participants.forEach(p => {
+                const pred = allPredictions[p.id]?.preds?.[m.id];
+                if (pred) {
+                  if (pred.s1 > pred.s2) p1PickCount++;
+                  else p2PickCount++;
+                }
+              });
+
+              return (
+                <div className="space-y-4">
+                  {/* Wedstrijd Samenvatting */}
+                  <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5">
+                    <div className="text-xs font-bold text-emerald-400 uppercase tracking-wider mb-2">
+                      {ROUND_CONFIG[m.round - 1].name} • Wedstrijd #{m.id}
+                    </div>
+                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-4">
+                      <div>
+                        <div className="text-base sm:text-xl font-black text-white">{m.p1}</div>
+                        <div className="text-xs text-emerald-400 font-bold mt-1">{p1PickCount}x gekozen als winnaar</div>
+                      </div>
+                      <div className="px-4 py-2 rounded-xl bg-slate-950 border border-slate-800 text-center">
+                        {isFinished ? (
+                          <div>
+                            <div className="text-[10px] text-slate-400 uppercase font-bold">Eindstand</div>
+                            <div className="text-xl font-black text-emerald-400">{m.s1} - {m.s2}</div>
+                          </div>
+                        ) : (
+                          <span className="text-sm font-black text-slate-400">NOG TE SPELEN</span>
+                        )}
+                      </div>
+                      <div className="text-right">
+                        <div className="text-base sm:text-xl font-black text-white">{m.p2}</div>
+                        <div className="text-xs text-sky-400 font-bold mt-1">{p2PickCount}x gekozen als winnaar</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Grid van alle 12 Deelnemers */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {participants.map((p) => {
+                      const pData = allPredictions[p.id] || { preds: {}, jokers: {} };
+                      const pred = pData.preds?.[m.id];
+                      const hasJoker = pData.jokers?.[m.round] === m.id;
+                      const evalRes = calculateMatchPoints(m, pred, hasJoker);
+
+                      return (
+                        <div
+                          key={p.id}
+                          className={`rounded-xl border p-3.5 flex items-center justify-between ${
+                            hasJoker
+                              ? 'bg-amber-950/20 border-amber-400/50'
+                              : 'bg-slate-900/80 border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className={`w-8 h-8 rounded-full ${p.avatarColor} flex items-center justify-center text-xs font-black text-slate-950 shrink-0`}>
+                              {p.name.slice(0, 2).toUpperCase()}
+                            </div>
+                            <div className="truncate">
+                              <div className="font-bold text-sm text-white truncate flex items-center gap-1.5">
+                                <span>{p.name}</span>
+                                {hasJoker && <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />}
+                              </div>
+                              <div className="text-xs text-slate-400 truncate">
+                                {pred
+                                  ? `${pred.s1 > pred.s2 ? m.p1 : m.p2}`
+                                  : 'Geen voorspelling'}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            {pred ? (
+                              <span className={`px-2.5 py-1 rounded-lg text-xs font-black ${
+                                pred.s1 > pred.s2
+                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                  : 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+                              }`}>
+                                {pred.s1}-{pred.s2}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-600 font-bold">—</span>
+                            )}
+
+                            {isFinished && (
+                              <span className={`px-2 py-1 rounded-lg text-xs font-black ${
+                                evalRes.points > 0
+                                  ? 'bg-emerald-500 text-slate-950'
+                                  : 'bg-slate-800 text-slate-500'
+                              }`}>
+                                +{evalRes.points}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
+        {/* ==================================================================
+            TAB 4: UITSLAGEN & BEHEER (ADMIN + SUPABASE CLOUD SETUP)
+           ================================================================== */}
+        {activeTab === 'admin' && (
+          <div className="space-y-6">
+            {!isAdminUnlocked ? (
+              <div className="max-w-md mx-auto bg-slate-900/90 border border-slate-800 rounded-2xl p-6 text-center space-y-4">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mx-auto">
+                  <Shield className="w-6 h-6 text-emerald-400" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-black text-white">Beheerdersmodus Ontgrendelen</h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Voer de beheerderscode in om officiële WK-uitslagen in te vullen, rondes te vergrendelen, deelnemers & pincodes te beheren en Supabase live te koppelen.
+                  </p>
+                </div>
+
+                <form onSubmit={handleAdminUnlock} className="space-y-3">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    value={adminPinInput}
+                    onChange={(e) => setAdminPinInput(e.target.value)}
+                    placeholder="Pincode (hint: 180)"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-center text-lg font-black tracking-widest text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  {adminError && <p className="text-xs text-rose-400 font-semibold">{adminError}</p>}
+                  <button
+                    type="submit"
+                    className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm transition"
+                  >
+                    Ontgrendel Beheer
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <div className="space-y-6">
+                {/* Sectie 0: Supabase Live Cloud Koppeling */}
+                <div className="bg-slate-900/90 border border-emerald-500/30 rounded-2xl p-5 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-base font-black text-white flex items-center gap-2">
+                        <Cloud className="w-5 h-5 text-emerald-400" />
+                        Live Cloud Synchronisatie (Supabase)
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Koppel een gratis Supabase database zodat alle 12 deelnemers vanaf hun eigen telefoon live kunnen inloggen en voorspellen.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={handleCopySql}
+                        className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-amber-300 border border-amber-500/30 flex items-center gap-1.5 transition"
+                      >
+                        {sqlCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{sqlCopied ? 'SQL Gekopieerd!' : 'Kopieer SQL Setup Script'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowSqlBox(prev => !prev)}
+                        className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300 border border-slate-700 transition"
+                      >
+                        {showSqlBox ? 'Verberg SQL' : 'Toon SQL'}
+                      </button>
+
+                      {isSupabaseConfigured && (
+                        <button
+                          type="button"
+                          onClick={() => pullFromSupabase(false)}
+                          className="px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-xs font-bold text-emerald-300 border border-emerald-500/30 flex items-center gap-1.5 transition"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Nu synchroniseren</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {showSqlBox && (
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span>Selecteer en kopieer dit script (Ctrl+C / Cmd+C) voor de Supabase SQL Editor:</span>
+                      </div>
+                      <textarea
+                        readOnly
+                        rows={8}
+                        value={SUPABASE_SETUP_SQL}
+                        onFocus={(e) => e.target.select()}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-[11px] font-mono text-emerald-300 focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  )}
+
+                  <form onSubmit={handleSaveSupabaseConfig} className="grid grid-cols-1 md:grid-cols-[1fr_1fr_auto] gap-3 items-end">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-400 mb-1">
+                        Supabase Project URL
+                      </label>
+                      <input
+                        type="text"
+                        value={draftSupaUrl}
+                        onChange={(e) => setDraftSupaUrl(e.target.value)}
+                        placeholder="https://jouwproject.supabase.co"
+                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-400 mb-1">
+                        Supabase Anon / Public Key
+                      </label>
+                      <input
+                        type="password"
+                        value={draftSupaKey}
+                        onChange={(e) => setDraftSupaKey(e.target.value)}
+                        placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6..."
+                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs transition h-[34px]"
+                    >
+                      Koppeling Opslaan
+                    </button>
+                  </form>
+
+                  {lastSyncTime && (
+                    <div className="text-[11px] text-emerald-400/90 flex items-center gap-1.5">
+                      <Wifi className="w-3.5 h-3.5" />
+                      <span>Laatste succesvolle cloud-sync: {lastSyncTime.toLocaleTimeString('nl-NL')}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Sectie A: Deelnemersnamen & Pincodes Beheren */}
+                <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5">
+                  <div className="flex items-center justify-between mb-4">
+                    <div>
+                      <h3 className="text-base font-black text-white flex items-center gap-2">
+                        <Users className="w-4 h-4 text-emerald-400" />
+                        12 Deelnemers & Pincodes Beheren
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        Pas namen aan of reset een pincode (maak het PIN-veld leeg zodat de deelnemer een nieuwe code kan kiezen).
+                      </p>
+                    </div>
+                    {!editingParticipants ? (
+                      <button
+                        onClick={() => {
+                          const map = {};
+                          participants.forEach(p => {
+                            map[p.id] = { name: p.name, pin: p.pin || '' };
+                          });
+                          setDraftParticipants(map);
+                          setEditingParticipants(true);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white flex items-center gap-1.5"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" /> Namen & PINs wijzigen
+                      </button>
+                    ) : (
+                      <button
+                        onClick={handleSaveParticipantsAdmin}
+                        className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-xs font-black text-slate-950 flex items-center gap-1.5"
+                      >
+                        <Save className="w-3.5 h-3.5" /> Opslaan
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                    {participants.map((p, idx) => (
+                      <div key={p.id} className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <span className="text-xs font-black text-slate-500 w-5 shrink-0">{idx + 1}.</span>
+                          {editingParticipants ? (
+                            <input
+                              type="text"
+                              value={draftParticipants[p.id]?.name ?? p.name}
+                              onChange={(e) =>
+                                setDraftParticipants(prev => ({
+                                  ...prev,
+                                  [p.id]: { ...(prev[p.id] || {}), name: e.target.value }
+                                }))
+                              }
+                              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
+                            />
+                          ) : (
+                            <span className="text-xs font-bold text-white truncate">{p.name}</span>
+                          )}
+                        </div>
+
+                        {editingParticipants ? (
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={4}
+                            placeholder="PIN"
+                            value={draftParticipants[p.id]?.pin ?? ''}
+                            onChange={(e) =>
+                              setDraftParticipants(prev => ({
+                                ...prev,
+                                [p.id]: {
+                                  ...(prev[p.id] || {}),
+                                  pin: e.target.value.replace(/\D/g, '').slice(0, 4)
+                                }
+                              }))
+                            }
+                            className="w-14 bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1 text-center text-xs font-mono font-bold text-amber-300 focus:outline-none focus:border-amber-400"
+                          />
+                        ) : (
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded shrink-0 ${
+                            p.pin
+                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}>
+                            {p.pin ? `PIN: ${p.pin}` : 'Geen PIN'}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Sectie B: Rondes Vergrendelen */}
+                <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5">
+                  <h3 className="text-base font-black text-white flex items-center gap-2 mb-1">
+                    <Lock className="w-4 h-4 text-amber-400" />
+                    Rondes Vergrendelen / Openen
+                  </h3>
+                  <p className="text-xs text-slate-400 mb-4">
+                    Zet een ronde op slot zodra de eerste sessie begint, zodat niemand zijn voorspellingen of Joker meer kan aanpassen.
+                  </p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+                    {ROUND_CONFIG.map((r) => {
+                      const isLocked = Boolean(lockedRounds[r.id]);
+                      return (
+                        <button
+                          key={r.id}
+                          onClick={() => {
+                            const next = { ...lockedRounds, [r.id]: !isLocked };
+                            commitPouleUpdate({ lockedRounds: next });
+                            showToast(`${r.name} is nu ${!isLocked ? 'vergrendeld 🔒' : 'geopend 🔓'}`);
+                          }}
+                          className={`p-3 rounded-xl border text-left transition ${
+                            isLocked
+                              ? 'bg-rose-950/30 border-rose-500/40 text-rose-300'
+                              : 'bg-slate-950 border-slate-800 text-emerald-400 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="text-xs font-black">{r.short}</span>
+                            {isLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                          </div>
+                          <div className="text-[11px] font-semibold">
+                            {isLocked ? 'Op slot' : 'Open'}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Sectie C: Officiële Uitslagen Invoeren */}
+                <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-base font-black text-white flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                        Officiële Uitslagen Invoeren
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        Klik de gespeelde setstand aan. De winnaar stroomt direct door naar de volgende ronde in het schema!
+                      </p>
+                    </div>
+
+                    <div className="flex gap-1.5 overflow-x-auto pb-1">
+                      {ROUND_CONFIG.map((r) => (
+                        <button
+                          key={r.id}
+                          onClick={() => setAdminRoundFilter(r.id)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-black transition ${
+                            adminRoundFilter === r.id
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'bg-slate-950 text-slate-400 border border-slate-800'
+                          }`}
+                        >
+                          {r.short}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {matches
+                      .filter(m => m.round === adminRoundFilter)
+                      .map((m) => {
+                        const validScores = getValidScoresForRound(m.round);
+                        const isFinished = m.s1 !== null && m.s2 !== null;
+                        const canEnter = m.round === 1 || (m.p1Ready && m.p2Ready);
+
+                        return (
+                          <div
+                            key={m.id}
+                            className={`rounded-xl border p-3.5 ${
+                              isFinished
+                                ? 'bg-emerald-950/15 border-emerald-500/30'
+                                : 'bg-slate-950/80 border-slate-800'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between text-xs mb-2">
+                              <span className="font-black text-slate-400">#{m.id} • {ROUND_CONFIG[m.round - 1].name}</span>
+                              {isFinished && (
+                                <button
+                                  onClick={() => handleSetOfficialResult(m.id, null, null)}
+                                  className="text-[11px] text-rose-400 hover:underline font-bold"
+                                >
+                                  Wis uitslag
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 text-sm font-bold mb-2.5">
+                              <span className={m.winner === m.p1 ? 'text-emerald-400' : 'text-white'}>{m.p1}</span>
+                              <span className="text-xs text-slate-500 font-black">
+                                {isFinished ? `${m.s1} - ${m.s2}` : 'vs'}
+                              </span>
+                              <span className={`text-right ${m.winner === m.p2 ? 'text-emerald-400' : 'text-white'}`}>{m.p2}</span>
+                            </div>
+
+                            {!canEnter ? (
+                              <div className="text-[11px] text-amber-400/80 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1.5 text-center">
+                                Wacht op winnaars uit de vorige ronde
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap gap-1.5 justify-center">
+                                {validScores.map(([s1, s2]) => {
+                                  const active = m.s1 === s1 && m.s2 === s2;
+                                  return (
+                                    <button
+                                      key={`${s1}-${s2}`}
+                                      onClick={() => handleSetOfficialResult(m.id, s1, s2)}
+                                      className={`px-2.5 py-1 rounded-lg text-xs font-black border transition ${
+                                        active
+                                          ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                                          : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-emerald-500/50'
+                                      }`}
+                                    >
+                                      {s1}-{s2}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ==================================================================
+            TAB 5: SPELREGELS & KRATJE BIER FINALE
+           ================================================================== */}
+        {activeTab === 'regels' && (
+          <div className="max-w-4xl mx-auto space-y-5">
+            <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 space-y-6">
+              <div>
+                <h2 className="text-xl font-black text-white flex items-center gap-2">
+                  <Info className="w-6 h-6 text-emerald-400" />
+                  Spelregels Ally Pally 2027 Poule
+                </h2>
+                <p className="text-sm text-slate-400 mt-1">
+                  Alles wat je moet weten over de puntentelling, de Gouden Jokers en natuurlijk de kratten bier voor de finale!
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-2">
+                  <div className="flex items-center gap-2 text-emerald-400 font-black text-sm">
+                    <Target className="w-4 h-4" />
+                    1. Puntentelling per Wedstrijd
+                  </div>
+                  <ul className="text-xs text-slate-300 space-y-1.5 leading-relaxed">
+                    <li>• <strong>Juiste winnaar voorspeld:</strong> +3 punten</li>
+                    <li>• <strong>Exacte setstand voorspeld:</strong> +2 bonuspunten (totaal <strong>5 punten</strong>)</li>
+                    <li>• <strong>Foute winnaar:</strong> 0 punten</li>
+                    <li>• Alle 127 wedstrijden van Ronde 1 t/m de Finale tellen mee.</li>
+                  </ul>
+                </div>
+
+                <div className="bg-slate-950 border border-amber-500/30 rounded-2xl p-4 space-y-2">
+                  <div className="flex items-center gap-2 text-amber-400 font-black text-sm">
+                    <Star className="w-4 h-4 fill-amber-400" />
+                    2. Het Gouden Joker-Systeem
+                  </div>
+                  <ul className="text-xs text-slate-300 space-y-1.5 leading-relaxed">
+                    <li>• Je krijgt <strong>1 Gouden Joker per ronde</strong> (7 Jokers in totaal: R1, R2, R3, R4, KF, HF en Finale).</li>
+                    <li>• Een Joker verdubbelt je punten op die ene wedstrijd: <strong>6 punten</strong> bij juiste winnaar, of <strong>10 punten</strong> bij exacte setstand!</li>
+                    <li>• Je kunt je Joker wisselen zolang de wedstrijd nog niet op slot staat.</li>
+                  </ul>
+                </div>
+
+                <div className="bg-gradient-to-br from-amber-500/15 to-slate-950 border border-amber-500/40 rounded-2xl p-4 space-y-2 md:col-span-2">
+                  <div className="flex items-center gap-2 text-amber-400 font-black text-base">
+                    <Beer className="w-5 h-5" />
+                    3. De Kratje Bier Finale-Afspraak (Zondag 3 januari 2027)
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                    Degene die na de <strong>Halve Finales</strong> (dus vlak vóór de WK-finale op zondag 3 januari 2027) bovenaan staat in het klassement, ontvangt van de andere 11 deelnemers <strong>ieder een krat bier</strong> (11 kratten in totaal!). Bovendien kijken we met de hele groep de finale bij deze koploper thuis. De finale zelf telt nog mee voor de eeuwige roem en de officiële eindstand van de Ally Pally 2027 Cup!
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
